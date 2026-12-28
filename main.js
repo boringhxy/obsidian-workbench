@@ -48,6 +48,17 @@ function makeTask(title,project,date,id,directions=[],itemId='',items=[],details
  else if(!GROUPS.includes(project)&&LEGACY[project]===undefined&&!directions.some(d=>d.id===project))throw Error('请选择有效方向');
  return `<!-- yu:${id} -->${details.notes?' <!-- yu-note:'+encodeURIComponent(details.notes.trim())+' -->':''}\n- [ ] ${title} ${itemId?'#项目/'+itemId:'#方向/'+project}${date?' 📅 '+date+(details.time?' '+details.time:''):''}${PRIORITY_MARK[details.priority]?' '+PRIORITY_MARK[details.priority]:''}`;
 }
+function removeTask(text,task){
+ const matches=parseTasks(text).filter(t=>task.id?t.id===task.id:!t.id&&t.raw===task.raw);
+ const current=matches[0];
+ if(matches.length!==1||current.raw!==task.raw||current.metaRaw!==task.metaRaw||
+    current.project!==task.project||(!task.id&&current.line!==task.line))
+   throw Error('任务已变更或存在重复记录，请重新打开核对');
+ const lines=text.split('\n');
+ const meta=current.metaRaw?1:0;
+ lines.splice(current.line-meta,1+meta);
+ return lines.join('\n');
+}
 function changeTask(text,task,patch,directions=[],items=[]){
  const lines=text.split('\n');let i=task.id?lines.findIndex(l=>l.includes(`<!-- yu:${task.id} -->`)):(lines[task.line]===task.raw?task.line:lines.indexOf(task.raw));
  if(i>=0&&!parseTasks(lines[i]).length)i++;if(i<0||i>=lines.length)throw Error('任务已变更，请刷新后再操作');const current=parseTasks(text).find(t=>t.line===i);if(!current)throw Error('任务格式已变更');let raw=lines[i];
@@ -154,6 +165,124 @@ function el(p,t,c,text){const n=document.createElement(t);if(c)n.className=c;if(
 function button(p,text,fn,c=''){const n=el(p,'button',c,text);n.type='button';n.style.color=c.split(' ').includes('yuw-primary')?'#fff':'var(--yu-ink, #303c30)';n.addEventListener('click',fn);return n;}
 function input(p,type,value,label){const n=el(p,'input');n.type=type;n.style.color='var(--yu-ink, #303c30)';n.value=value||'';if(label)n.setAttribute('aria-label',label);return n;}
 function select(p,items,value){const n=el(p,'select');n.style.color='var(--yu-ink, #303c30)';for(const [v,t]of items){const o=el(n,'option','',t);o.value=v;}n.value=value;return n;}
+const KO_PATH='输出/21-Projects/韩语学习计划.md';
+const KO_START='2026-12-28',KO_END='2027-09-30';
+const koHabits=['背词','网课','语法','精听','跟读','自测'];
+function koWeek(text,date){
+ const i=(new Date(date+'T12:00:00').getDay()+6)%7;
+ const start=shiftDate(date,-i);
+ const row=text.split('\n').find(l=>l.startsWith('| '+start+' | '));
+ if(!row)throw Error('未找到本周记录');
+ const cells=row.split('|').map(x=>x.trim());
+ return {i,start,row,cells,mark:cells[i+2]};
+}
+function koToggle(text,date,name,on){
+ if(!dateOK(date)||date<KO_START||date>KO_END)throw Error('日期超出计划');
+ const w=koWeek(text,date),v=w.mark;
+ const valid=['✓','◐',...koHabits];
+ if(!valid.includes(name)||!(['·','休','—'].includes(v)||v.split('、').every(x=>valid.includes(x))))throw Error('记录格式已变更，请核对');
+ const set=new Set(v.split('、').filter(x=>valid.includes(x)));
+ if(on)set.add(name);else set.delete(name);
+ w.cells[w.i+2]=valid.filter(x=>set.has(x)).join('、')||(w.i===4?'休':'·');
+ return text.replace(w.row,'| '+w.cells.slice(1,-1).join(' | ')+' |');
+}
+async function koCard(view,box,date,draw){
+ const vault=view.app.vault,file=vault.getAbstractFileByPath(KO_PATH);
+ const text=await vault.read(file),w=koWeek(text,date),today=localDate();
+ const days=Array.from({length:7},(_,i)=>shiftDate(w.start,i));
+ const studied=(v,d)=>d<=today&&!!v&&!['休','—','·'].includes(v);
+ const count=days.filter((d,i)=>studied(w.cells[i+2],d)).length;
+ let total=0;
+ for(const line of text.split('\n').filter(x=>/^\| 20\d\d-\d\d-\d\d \|/.test(x))){
+  const cells=line.split('|').map(x=>x.trim());
+  for(let i=0;i<7;i++)if(studied(cells[i+2],shiftDate(cells[1],i)))total++;
+ }
+ el(box,'strong','', '本周已学 '+count+' 天 · 累计 '+total+' 天');
+ const grid=el(box,'div','yu-ko-grid');
+ el(grid,'span','','打卡');
+ days.forEach((d,i)=>{
+   const b=button(grid,'一二三四五六日'[i],()=>draw(d));
+   el(b,'small','',d.slice(-2));b.title=d;b.disabled=d<KO_START||d>KO_END;
+   if(d===date)b.classList.add('ko-selected');
+   if(d===today)b.classList.add('ko-today');
+ });
+ function line(name,label){
+  el(grid,'span','',label);
+  days.forEach((d,i)=>{
+   const wrap=el(grid,'label',d===today?'ko-today':'');
+   if(d<KO_START||d>KO_END){wrap.textContent='—';return}
+   const cb=el(wrap,'input');cb.type='checkbox';cb.checked=w.cells[i+2].split('、').includes(name);
+   wrap.title=d+' '+label;cb.setAttribute('aria-label',wrap.title);
+   cb.onchange=async()=>{
+    const value=cb.checked;cb.disabled=true;
+    try{
+     await vault.process(file,old=>koToggle(old,d,name,value));
+     if(box.isConnected)await draw(date);
+    }catch(e){cb.checked=!value;cb.disabled=false;new Notice(e.message)}
+   };
+  });
+ }
+ koHabits.forEach(n=>line(n,n));
+ for(const [key,label] of [['✓','完整'],['◐','轻量']])if(w.cells.some(x=>x.split('、').includes(key)))line(key,label);
+ el(box,'p','yuw-small','勾选任意一项即记 1 天，可补记或取消。未来日期的勾选到当天计入。');
+ const task=date===KO_START?'先读 학교、학생、도서관，再听第一课，标出忘记的音。':date<'2027-01-04'?text.split('\n').find(l=>l.includes(' 周'+'一二三四五六日'[w.i]+' | '))?.split('|')[2]:['马黎娜网课 · 手写笔记','课文盲听 · 对照原文跟读','继续网课 · 整理语法','听写两句 · 替换造句','休息','影子跟读 · 录音对比','闭卷自测 · 确定下周起点'][w.i];
+ el(box,'strong','',date+' · 21:00');
+ el(box,'p','',task);
+}
+async function inlineStudy(view,row){
+ const file=view.app.vault.getAbstractFileByPath(KO_PATH);
+ if(!file)return;
+ const text=await view.app.vault.read(file);
+ const start=KO_START,end=KO_END;
+ const nav=el(row,'div','yuw-filters'),day=el(row,'div');
+ const draw=d=>{
+   if(!d||!dateOK(d))return;
+   d=d<start?start:d>end?end:d;
+   view.koDate=d;picker.value=d;prev.disabled=d===start;next.disabled=d===end;
+   day.replaceChildren();
+   return koCard(view,el(day,'div'),d,draw);
+ };
+ const prev=button(nav,'‹ 上周',()=>draw(shiftDate(picker.value,-7)),'yuw-edit');
+ const picker=el(nav,'input');picker.type='date';picker.min=start;picker.max=end;
+ picker.setAttribute('aria-label','韩语学习日期');picker.onchange=()=>draw(picker.value);
+ const next=button(nav,'下周 ›',()=>draw(shiftDate(picker.value,7)),'yuw-edit');
+ button(nav,'今天',()=>draw(localDate()),'yuw-edit');
+ await draw(view.koDate||localDate());
+ function fold(label,key){
+   const panel=el(row,'details','yuw-history');panel.open=!!view[key];
+   el(panel,'summary','',label);panel.ontoggle=()=>{if(panel.isConnected)view[key]=panel.open};
+   return panel;
+ }
+ const roadmap=fold('学习安排 · 恢复周与九个月计划','koRoad');
+ for(const line of text.split('## 掌握情况')[0].split('\n')){
+   if(line.startsWith('## '))el(roadmap,'strong','',line.slice(3));
+   if(/^\| \d/.test(line))el(roadmap,'p','yuw-small',line.slice(1,-1).split('|').join(' · '));
+   if(line.startsWith('周一'))el(roadmap,'p','yuw-small',line);
+   for(const m of line.matchAll(/\[([^\]]+)\]\((https:\/\/[^)]+)\)/g))button(roadmap,m[1],()=>openLink(view.app,m[2]),'yuw-edit');
+ }
+ const lessons=text.split('\n').filter(x=>x.startsWith('| 第')&&x.includes('册 · '));
+ const done=lessons.filter(l=>l.split('✓').length===7).length;
+ const skills=fold('分课掌握 · 已通过 '+done+' / '+lessons.length+' 课','koSkills');
+ const choose=el(skills,'select');choose.setAttribute('aria-label','选择教材课次');
+ lessons.forEach((l,i)=>{const op=el(choose,'option','',l.split('|')[1].trim());op.value=String(i)});
+ choose.value=String(view.koLesson||0);
+ const checks=el(skills,'div','yuw-filters');
+ choose.onchange=()=>{
+   checks.replaceChildren();view.koLesson=Number(choose.value);
+   const line=lessons[view.koLesson];if(!line)return;
+   const cells=line.split('|');
+   ['网课','词汇','语法','精听','跟读','复测'].forEach((name,i)=>{
+     const mark=cells[i+2].trim();
+     button(checks,name+' '+mark,async()=>{
+       try{await view.app.vault.process(file,old=>{
+         if(!old.includes(line))throw Error('进度已更新，请重试');
+         const updated=cells.slice();updated[i+2]=mark==='✓'?(i===0&&line.startsWith('| 第一册 · 1 |')?' 部分 ':' ○ '):' ✓ ';
+         return old.replace(line,updated.join('|'));
+       })}catch(e){new Notice(e.message)}
+     },mark==='✓'?'yuw-primary':'yuw-edit');
+   });
+ };choose.onchange();
+}
 function openLink(app,link){if(link.startsWith('[[')){const [path,label]=link.slice(2,-2).split('|');app.workspace.openLinkText(path,'',true);}else if(/^(https?:\/\/|obsidian:\/\/)/i.test(link))window.open(link,'_blank','noopener');}
 let fieldSequence=0;
 function prepareForm(root,intro){root.classList.add('yuw-form');root.style.color='var(--yu-ink, #303c30)';root.style.backgroundColor='var(--yu-form-bg, #fff)';return ()=>el(root,'p','yuw-form-intro',intro);}
@@ -171,9 +300,32 @@ function renderDeadline(parent,label,date,time=''){
  const status=deadlineLabel(date,time);const line=el(parent,'p','yuw-plan-date'+(status.late?' yuw-late':status.soon?' yuw-plan-soon':''));
  el(line,'span','',label+'：'+date+(time?' '+time:''));el(line,'strong','',status.text);return line;
 }
+class ConfirmTaskRemoval extends Modal{
+ constructor(owner){super(owner.plugin.app);this.owner=owner;}
+ onOpen(){
+  const {task,plugin}=this.owner,r=this.contentEl;
+  el(r,'h2','','删除这条提醒事项？');
+  el(r,'p','',task.title);
+  el(r,'p','', [task.itemName||task.project,task.date,task.time].filter(Boolean).join(' · '));
+  el(r,'p','','将从待办收件箱和工作台移除此任务及备注，保留所属项目、学习计划和打卡记录。Remindian 同步后可能影响苹果提醒事项。');
+  const actions=el(r,'div','yuw-actions');
+  const cancel=button(actions,'取消',()=>this.close());
+  const yes=button(actions,'确认删除',async()=>{
+    if(yes.disabled)return;
+    yes.disabled=cancel.disabled=true;
+    try{await plugin.deleteTask(task);this.close();this.owner.close();new Notice('已从工作台删除提醒事项');}
+    catch(e){yes.disabled=cancel.disabled=false;new Notice(e.message);}
+  },'mod-warning');
+  yes.style.color='var(--text-on-accent)';cancel.focus();
+ }
+}
 class TaskModal extends Modal{
  constructor(plugin,view,task=null,itemId='',direction='',initial={}){super(plugin.app);Object.assign(this,{plugin,view,task,itemId,direction,initial});}
- onOpen(){const r=this.contentEl;const explain=prepareForm(r,'先写要做的事，再按需要设置日期、具体时间和优先级。');el(r,'h2','',this.task?'提醒事项详情':'新建提醒事项');explain();const f=el(r,'form');const original=this.task||this.initial;
+ onOpen(){const r=this.contentEl;const explain=prepareForm(r,'先写要做的事，再按需要设置日期、具体时间和优先级。');el(r,'h2','',this.task?'提醒事项详情':'新建提醒事项');explain();if(this.task){
+ const del=button(r,'删除提醒事项',()=>new ConfirmTaskRemoval(this).open());
+ del.style.setProperty('color','var(--text-error)','important');
+ del.style.marginBottom='12px';
+}const f=el(r,'form');const original=this.task||this.initial;
  const title=formField(f,'标题（必填）',original.title,'例如：完成第3课韩语听力','用一件可以勾选完成的事作为标题。','任务名称');title.required=true;
  const notesLabel=el(f,'label','yuw-field-label','备注');const notes=el(f,'textarea','yuw-task-notes');notes.value=original.notes||'';notes.rows=3;notes.maxLength=3000;notes.id='yuw-field-'+(++fieldSequence);notesLabel.setAttribute('for',notes.id);notes.setAttribute('aria-label','任务备注');notes.placeholder='补充材料、步骤或注意事项…';el(f,'p','yuw-field-help','备注保存在工作台，可在详情中继续编辑；提醒事项端的备注同步尚未验证。');
  const chosen=this.plugin.data.items.find(i=>i.id===(original.itemId||this.itemId));
@@ -210,18 +362,174 @@ class ItemModal extends Modal{
  const dateLimits=()=>{dueDate.min=startDate.value;nextDate.min=startDate.value;nextDate.max=dueDate.value;};startDate.addEventListener('change',dateLimits);dueDate.addEventListener('change',dateLimits);dateLimits();
  const link=formField(f,'资料或课程入口（可选）',this.item?.link,'[[笔记名]] 或 https://…','粘贴课程、文稿或资料网页地址；也可填写 [[英语笔记]] 这样的库内链接。保存后点击“打开资料”即可进入。没有链接可留空。','资料或课程入口');const a=el(f,'div','yuw-actions');button(a,'取消',()=>this.close());const save=el(a,'button','yuw-primary',this.item?'保存项目':'新建项目');save.type='submit';f.addEventListener('submit',async e=>{e.preventDefault();save.disabled=true;try{const id=await this.plugin.saveItem({id:this.item?.id,name:name.value,direction:direction.value,stage:stage.value,next:next.value,link:link.value,startDate:startDate.value,dueDate:dueDate.value,nextDate:nextDate.value,nextTime:nextTime.value});this.view.projectDirection=direction.value;this.view.itemFilter=id;this.close();await this.view.refresh();}catch(e){new Notice(e.message);save.disabled=false;}});name.focus();}
 }
+function focusState(d){
+ return d.focusV2??={logs:[],active:null,plans:{},todos:[]};
+}
+function focusKey(t){
+ return t.id?'id:'+t.id:'legacy:'+JSON.stringify([t.project,t.explicitItemId,t.title,t.date,t.time]);
+}
+function focusTime(ms){
+ const sec=Math.floor(ms/1000);
+ return [Math.floor(sec/3600),Math.floor(sec/60)%60,sec%60].map(x=>String(x).padStart(2,'0')).join(':');
+}
+function period(date,range){
+ const offset=(new Date(date+'T12:00:00').getDay()+6)%7;
+ const a=shiftDate(date,range===7?-offset:1-range);
+ return [new Date(a+'T00:00:00').getTime(),new Date(shiftDate(a,range)+'T00:00:00').getTime()];
+}
+function focusSummary(f,date,range){
+ const [a,b]=period(date,range),groups=new Map(),lines=[];let total=0;
+ for(const l of f.logs){
+  const ms=Math.min(b,l.end)-Math.max(a,l.start);
+  if(ms<=0)continue;
+  total+=ms;groups.set(l.group,(groups.get(l.group)||0)+ms);lines.push({...l,ms});
+ }
+ return {total,groups,lines:lines.sort((x,y)=>y.start-x.start)};
+}
+function addFocus(f,l){
+ if(!Number.isFinite(l.start)||!Number.isFinite(l.end)||l.end<=l.start||l.end>Date.now()+1000)throw Error('请检查起止时间');
+ if(f.logs.some(x=>l.start<x.end&&x.start<l.end)||(f.active&&l.end>f.active.start))throw Error('时段重叠，未重复记录');
+ f.logs.push(l);
+}
+function startFocus(f,record){
+ if(f.active)throw Error('请先结束正在进行的计时');
+ f.active={...record,id:newId('log'),start:Date.now(),source:'工作台'};
+}
+function stopFocus(f,id){
+ if(!f.active||f.active.id!==id)throw Error('计时已变化');
+ const l={...f.active,end:Date.now()};f.active=null;addFocus(f,l);return l;
+}
+function updateSnapshot(f,source){
+ const lines=source.trim().split(/\r?\n/),found=new Set();
+ const rows=lines.map(line=>{
+  const m=line.trim().match(/^[-*]?\s*\[([ xX])\]\s+(.+)$/);
+  if(!m||found.has(m[2]))throw Error('请按示例填写，重名任务需区分');
+  found.add(m[2]);const old=f.todos.find(t=>t.title===m[2]);
+  return {id:old?.id||newId('ti'),title:m[2],done:m[1]!==' '};
+ });
+ f.todos=rows;f.snapshot=localDate()+' · 手动更新';
+}
+function focusTask(t){return {key:focusKey(t),title:t.title,group:t.itemName||t.category||'其他'};}
+function focusRun(plugin,fn){return plugin.writeData(d=>fn(focusState(d))).catch(e=>new Notice(e.message));}
+function focusTools(view,parent,t){
+ const f=focusState(view.plugin.data),rec=focusTask(t);
+ const actual=f.logs.filter(x=>x.key===rec.key).reduce((n,x)=>n+x.end-x.start,0);
+ const plan=f.plans[rec.key]||0;
+ const bar=el(parent,'div','yu2-line');
+ if(plan||actual)el(bar,'small','', (plan?'计划 '+plan+' 分 · ':'')+'实际 '+focusTime(actual)+(plan?' · 偏差 '+Math.round(actual/60000-plan)+' 分':''));
+ if(!t.done&&!f.active)button(bar,'▷ 计时',()=>focusRun(view.plugin,x=>startFocus(x,rec)),'yuw-edit');
+ if(f.active?.key===rec.key)button(bar,'结束计时',()=>finishFocus(view.plugin,f.active),'yuw-edit');
+ button(bar,'时长与补记',()=>new FocusEditor(view.plugin,rec,view.date).open(),'yuw-edit');
+}
+async function recordKorean(plugin,log){
+ if(!log.habit)return;
+ const d=localDate(new Date(log.start));
+ try{
+  const file=plugin.app.vault.getAbstractFileByPath(KO_PATH);
+  if(!file)throw Error('找不到韩语计划');
+  await plugin.app.vault.process(file,text=>koToggle(text,d,log.habit,true));
+ }catch(e){new Notice('日志已保存，韩语打卡失败：'+e.message)}
+}
+async function finishFocus(plugin,active){
+ try{
+  const log=await plugin.writeData(d=>stopFocus(focusState(d),active.id));await recordKorean(plugin,log);
+  new Notice('已保存计时，待办状态保持不变');
+ }catch(e){new Notice(e.message)}
+}
+class FocusEditor extends Modal{
+ constructor(plugin,record,date){super(plugin.app);Object.assign(this,{plugin,record,date});}
+ onOpen(){
+  const r=this.contentEl,rec=this.record,f=focusState(this.plugin.data);
+  el(r,'h3','',rec.title);
+  const n=formField(r,'计划分钟数',String(f.plans[rec.key]||''),'例如 40','清空可取消计划时长','计划分钟数');
+  n.type='number';n.min='1';n.max='10080';
+  button(r,'保存计划',async()=>{
+   const v=Number(n.value);if(n.validity.badInput||!Number.isInteger(v)||v<0||v>10080)return new Notice('请填写有效分钟数');
+   try{await this.plugin.writeData(d=>{focusState(d).plans[rec.key]=v});this.close()}catch(e){new Notice(e.message)}
+  },'yuw-primary');
+  el(r,'h3','','补记已结束的时段');
+  const fields=['开始','结束'].map(label=>{el(r,'p','',label);const i=el(r,'input');i.type='datetime-local';i.value=this.date+'T'+new Date().toTimeString().slice(0,5);return i});
+  const src=select(r,[['手动','手动补记'],['TiTi 手录','TiTi 日志手动录入']],'手动');
+  button(r,'保存日志',async()=>{
+   try{const log={...rec,id:newId('log'),start:Date.parse(fields[0].value),end:Date.parse(fields[1].value),source:src.value};await this.plugin.writeData(d=>addFocus(focusState(d),log));await recordKorean(this.plugin,log);this.close()}catch(e){new Notice(e.message)}
+  },'yuw-primary');
+ }
+}
+class SnapshotEditor extends Modal{
+ constructor(p){super(p.app);this.p=p}
+ onOpen(){
+  const r=this.contentEl,f=focusState(this.p.data);
+  el(r,'h3','','更新 TiTi 待办快照');
+  el(r,'p','','每行一项，[ ] 待办，[x] 完成。保存将替换本地快照，不修改 TiTi、苹果提醒事项或历史日志。');
+  const area=el(r,'textarea');area.rows=10;area.style.width='100%';area.value=f.todos.map(t=>'['+(t.done?'x':' ')+'] '+t.title).join('\n');
+  button(r,'保存本地快照',async()=>{try{await this.p.writeData(d=>updateSnapshot(focusState(d),area.value));this.close()}catch(e){new Notice(e.message)}},'yuw-primary');
+ }
+}
+function focusDashboard(view,parent,tasks){
+ const f=focusState(view.plugin.data),box=el(parent,'section','yuw-card yu2');
+ const h=el(box,'div','yuw-section-head');el(h,'h2','','专注与日志');
+ button(h,'自由计时',()=>new FreeFocus(view).open(),'yuw-edit');
+ if(f.active){
+  const a=f.active,b=el(box,'div','yu2-line');el(b,'strong','',a.title);
+  const clock=el(b,'strong','yu2-clock');view.tickFocus=()=>clock.textContent=focusTime(Math.max(0,Date.now()-a.start));view.tickFocus();
+  button(b,'结束并保存',()=>finishFocus(view.plugin,a),'yuw-primary');
+ }else view.tickFocus=null;
+ const controls=el(box,'div','yu2-line'),body=el(box,'div');
+ const day=el(controls,'input');day.type='date';day.value=view.logDay||view.date;
+ const mode=select(controls,[[1,'当日'],[7,'所在周'],[30,'近 30 天'],[90,'近 90 天']],String(view.logRange||1));
+ function draw(){
+  if(!day.value||!dateOK(day.value))return;
+  view.logRange=Number(mode.value);view.logDay=day.value;
+  const a=focusSummary(f,day.value,view.logRange);
+  body.replaceChildren();el(body,'h3','yu2-clock',focusTime(a.total)+' · '+a.lines.length+' 段');
+  for(const [group,ms] of [...a.groups].sort((a,b)=>b[1]-a[1])){
+   const r=el(body,'div','yu2-line');el(r,'span','',group);const meter=el(r,'progress');meter.max=a.total;meter.value=ms;el(r,'small','',focusTime(ms));
+  }
+  if(!a.lines.length)el(body,'p','yuw-small','暂无已结束的计时。可从待办开始，或用「自由计时」补记。');
+  const fmt=ms=>localDate(new Date(ms)).slice(5)+' '+new Date(ms).toTimeString().slice(0,5);
+  for(const l of a.lines){
+   const r=el(body,'div','yu2-log');el(r,'strong','',l.title+' · '+focusTime(l.ms));
+   el(r,'div','yuw-small',fmt(l.start)+' — '+fmt(l.end)+' · '+l.group+' · '+l.source);
+  }
+ }
+ mode.onchange=day.onchange=draw;button(controls,'今日日志',()=>{day.value=localDate();mode.value='1';draw()},'yuw-edit');draw();
+ const snap=el(box,'details','yuw-history');snap.open=!!view.showTi;snap.ontoggle=()=>{if(snap.isConnected)view.showTi=snap.open};
+ el(snap,'summary','', 'TiTi 待办 · '+f.todos.filter(x=>!x.done).length+' 项未完成 · 本地快照');
+ el(snap,'p','yuw-small',(f.snapshot||'尚未读取')+'。未实时连接，以下计时保存在工作台。');
+ button(snap,'更新快照',()=>new SnapshotEditor(view.plugin).open(),'yuw-edit');
+ for(const t of f.todos){
+  const line=el(snap,'div','yu2-log');el(line,'span','',(t.done?'✓ ':'○ ')+t.title);
+  focusTools(view,line,{...t,itemName:'TiTi'});
+ }
+}
+class FreeFocus extends Modal{
+ constructor(view){super(view.app);this.view=view}
+ onOpen(){
+  const r=this.contentEl,p=this.view.plugin;
+  el(r,'h3','','自由计时与补记');
+  const g=select(r,[['其他','其他'],...p.data.items.map(i=>[i.name,i.name])],'其他');
+  const n=formField(r,'内容','','如 阅读日记','未填时使用项目名','计时内容');
+  const habit=select(r,[['','不联动打卡'],...koHabits.map(x=>[x,'结束时打卡 · '+x])],'');
+  const sync=()=>{habit.hidden=g.value!=='韩语';if(habit.hidden)habit.value=''};g.onchange=sync;sync();
+  const rec=()=>({habit:habit.value,key:'free:'+JSON.stringify([g.value,n.value.trim()]),title:n.value.trim()||habit.value||g.value,group:g.value});
+  if(!focusState(p.data).active)button(r,'开始计时',async()=>{try{await p.writeData(d=>startFocus(focusState(d),rec()));this.close()}catch(e){new Notice(e.message)}},'yuw-primary');
+  button(r,'补记时段',()=>{this.close();new FocusEditor(p,rec(),this.view.date).open()},'yuw-edit');
+ }
+}
+
 class WorkbenchView extends ItemView{
  constructor(leaf,plugin){super(leaf);this.plugin=plugin;this.date=localDate();this.filter='';this.showOverdue=false;this.projectDirection='';this.itemFilter='';this.queue=Promise.resolve();}
  async updateSyncStatus(){const label=this.syncLabel;if(label?.isConnected)label.textContent=await this.plugin.syncStatus();}
  getViewType(){return VIEW;}getDisplayText(){return '我的工作台';}getIcon(){return 'panels-top-left';}async onOpen(){await this.refresh();}
  refresh(){this.queue=this.queue.catch(()=>{}).then(()=>this.render()).catch(e=>new Notice('工作台：'+e.message));return this.queue;}
- taskRow(parent,task){const row=el(parent,'div','yuw-task'+(task.done?' is-done':''));row.setAttribute('data-task-id',task.id||'line-'+task.line);const cb=input(row,'checkbox','','完成任务：'+task.title);cb.checked=task.done;cb.addEventListener('change',async()=>{cb.disabled=true;try{await this.plugin.updateTask(task,{done:cb.checked});}catch(e){cb.checked=task.done;new Notice(e.message);}finally{cb.disabled=false;}});const desc=el(row,'div','yuw-task-desc');el(desc,'span','yuw-task-title',task.title);el(desc,'div','yuw-task-meta',[task.category,task.itemName||(task.missingItem?'所属项目缺失':'未归入项目'),task.date?(task.date+(task.time?' '+task.time:' · 全天')):'未设日期',task.priority!=='none'?'优先级：'+PRIORITIES[task.priority]:''].filter(Boolean).join(' · '));if(task.notes)el(desc,'p','yuw-task-note-preview',task.notes);button(row,'编辑',()=>new TaskModal(this.plugin,this,task).open(),'yuw-edit');}
+ taskRow(parent,task){const row=el(parent,'div','yuw-task'+(task.done?' is-done':''));row.setAttribute('data-task-id',task.id||'line-'+task.line);const cb=input(row,'checkbox','','完成任务：'+task.title);cb.checked=task.done;cb.addEventListener('change',async()=>{cb.disabled=true;try{await this.plugin.updateTask(task,{done:cb.checked});}catch(e){cb.checked=task.done;new Notice(e.message);}finally{cb.disabled=false;}});const desc=el(row,'div','yuw-task-desc');el(desc,'span','yuw-task-title',task.title);el(desc,'div','yuw-task-meta',[task.category,task.itemName||(task.missingItem?'所属项目缺失':'未归入项目'),task.date?(task.date+(task.time?' '+task.time:' · 全天')):'未设日期',task.priority!=='none'?'优先级：'+PRIORITIES[task.priority]:''].filter(Boolean).join(' · '));if(task.notes)el(desc,'p','yuw-task-note-preview',task.notes);focusTools(this,desc,task);button(row,'编辑',()=>new TaskModal(this.plugin,this,task).open(),'yuw-edit');}
  async render(){const tasks=await this.plugin.readTasks();const groups=getGroups(this.plugin.data);if(!this.containerEl.isConnected)return;const c=this.contentEl;c.replaceChildren();c.classList.add('yuw-root');const layout=el(c,'div','yuw-layout');const side=el(layout,'aside','yuw-sidebar');el(side,'h2','','我的工作台');
  for(const [label,id]of [['今日任务','tasks'],['各方向推进','directions'],['项目与学习进度','study']])button(side,label,()=>{if(id==='tasks'){this.date=localDate();this.filter='';this.refresh();}else main.querySelector('#yuw-'+id).scrollIntoView({behavior:'smooth',block:'start'});});
  el(side,'div','yuw-side-bottom');button(side,'知识库',()=>this.app.workspace.openLinkText('首页','',true));button(side,'任务原文',()=>this.app.workspace.openLinkText(TASK_PATH,'',true));
  const main=el(layout,'main','yuw-main');const header=el(main,'header','yuw-header');const heading=el(header,'div');el(heading,'h1','','我的工作台');el(heading,'p','yuw-muted',new Date(this.date+'T12:00:00').toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'}));button(header,'＋ 添加任务',()=>new TaskModal(this.plugin,this).open(),'yuw-primary');
  const sync=el(main,'div','yuw-sync-status');this.syncLabel=el(sync,'span','',await this.plugin.syncStatus());button(sync,'检查同步',()=>this.updateSyncStatus(),'yuw-edit');button(sync,'打开 Remindian',()=>this.plugin.openSyncApp(),'yuw-edit');const autoLabel=el(sync,'label','yuw-sync-auto');const auto=input(autoLabel,'checkbox','','保存任务时后台启动同步工具');auto.checked=this.plugin.data.autoLaunchRemindian!==false;el(autoLabel,'span','','保存任务时后台启动同步工具');auto.addEventListener('change',()=>this.plugin.writeData(next=>{next.autoLaunchRemindian=auto.checked;}));
  const selected=tasks.filter(t=>(!this.filter||t.category===this.filter));const dated=selected.filter(t=>t.date===this.date),done=dated.filter(t=>t.done).length;const metrics=el(main,'div','yuw-metrics');for(const [label,n]of [['当日任务',dated.length],['已经完成',done],['待完成',dated.length-done]]){const x=el(metrics,'div','yuw-metric');el(x,'span','yuw-muted',label);el(x,'strong','',String(n));}
+ focusDashboard(this,main,tasks);
  const card=el(main,'section','yuw-card');card.id='yuw-tasks';const head=el(card,'div','yuw-section-head');el(head,'h2','',this.date===localDate()?'今日任务':'当日任务');const controls=el(head,'div','yuw-date-controls');button(controls,'‹',()=>{this.date=shiftDate(this.date,-1);this.refresh();}).setAttribute('aria-label','前一天');const date=input(controls,'date',this.date,'选择任务日期');date.addEventListener('change',()=>{if(date.value&&dateOK(date.value)){this.date=date.value;this.refresh();}});button(controls,'›',()=>{this.date=shiftDate(this.date,1);this.refresh();}).setAttribute('aria-label','后一天');button(controls,'今天',()=>{this.date=localDate();this.refresh();},'yuw-edit');
  const week=el(card,'div','yuw-week');const offset=(new Date(this.date+'T12:00:00').getDay()+6)%7;for(let i=0;i<7;i++){const d=shiftDate(this.date,i-offset);const b=button(week,'',()=>{this.date=d;this.refresh();},d===this.date?'selected':'');b.setAttribute('aria-label',d);el(b,'small','','一二三四五六日'[i]);el(b,'strong','',String(Number(d.slice(-2))));el(b,'span','yuw-week-dot',selected.some(t=>t.date===d&&!t.done)?'•':'·');}
  const filters=el(card,'div','yuw-filters');for(const g of ['',...groups])button(filters,g||'全部',()=>{this.filter=g;this.refresh();},this.filter===g?'is-active':'');
@@ -249,7 +557,14 @@ class WorkbenchView extends ItemView{
  if(!visibleItems.length)el(rows,'div','yuw-empty','暂无项目');
  for(const item of visibleItems){const row=el(rows,'article','yuw-card yuw-project');row.setAttribute('data-item-id',item.id);const h=el(row,'div','yuw-section-head');el(h,'h3','',item.name);const actions=el(h,'div','yuw-project-actions');button(actions,'编辑项目与进度',()=>new ItemModal(this.plugin,this,item).open(),'yuw-edit');button(actions,item.direction?'＋ 任务':'选择所属方向',()=>item.direction?new TaskModal(this.plugin,this,null,item.id).open():new ItemModal(this.plugin,this,item).open(),'yuw-edit');
  el(row,'p','yuw-project-direction',directionName(this.plugin.data,item.direction));if(item.startDate)el(row,'p','yuw-small','开始：'+item.startDate);if(item.dueDate)renderDeadline(row,'项目目标',item.dueDate);
- el(row,'p','yuw-stage',item.stage||'未记录进度');if(item.next){el(row,'p','yuw-next','下一步：'+item.next);if(item.nextDate)renderDeadline(row,'下一步完成',item.nextDate,item.nextTime);if(item.direction)button(row,'安排为任务',()=>new TaskModal(this.plugin,this,null,item.id,item.direction,{title:item.next,date:item.nextDate||'',time:item.nextTime||''}).open(),'yuw-edit');}if(item.link)button(row,'打开资料 ↗',()=>openLink(this.app,item.link),'yuw-link');
+ el(row,'p','yuw-stage',item.stage||(item.id==='study-1'?'延世韩国语 · 晚间学习':'未记录进度'));if(item.id==='study-1'){
+ const region=el(row,'div');region.style.minWidth='0';
+ this.reloadKorean=async()=>{
+  const panel=document.createElement('div');this.lastKoPanel=panel;
+  try{await inlineStudy(this,panel)}catch(e){el(panel,'p','','计划读取失败：'+e.message)}
+  if(this.lastKoPanel===panel)region.replaceChildren(panel);
+ };await this.reloadKorean();
+}if(item.next){el(row,'p','yuw-next','下一步：'+item.next);if(item.nextDate)renderDeadline(row,'下一步完成',item.nextDate,item.nextTime);if(item.direction)button(row,'安排为任务',()=>new TaskModal(this.plugin,this,null,item.id,item.direction,{title:item.next,date:item.nextDate||'',time:item.nextTime||''}).open(),'yuw-edit');}if(item.link&&item.link!=='[[韩语学习计划]]')button(row,'打开资料 ↗',()=>openLink(this.app,item.link),'yuw-link');
  const itemTasks=tasks.filter(t=>t.itemId===item.id),completed=itemTasks.filter(t=>t.done);el(row,'div','yuw-small',`任务完成 ${completed.length} / ${itemTasks.length}`);const track=el(row,'progress');track.max=Math.max(1,itemTasks.length);track.value=completed.length;track.setAttribute('aria-label',item.name+'任务完成情况');
  const list=el(row,'div','yuw-project-tasks');const pending=itemTasks.filter(t=>!t.done).sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999'));if(!pending.length)el(list,'p','yuw-project-empty','暂无待办');for(const task of pending)this.taskRow(list,task);
  if(completed.length){const history=el(row,'details','yuw-history');el(history,'summary','',`已完成 ${completed.length}`);for(const task of completed)this.taskRow(history,task);}
@@ -262,8 +577,9 @@ class YuWorkbench extends Plugin{
   const saved=await this.loadData();const v=this.app.vault;const note=v.getAbstractFileByPath(BASE+'方向与进度.md'),taskFile=v.getAbstractFileByPath(TASK_PATH);
   this.data=migrateData(saved,note?await v.read(note):'',taskFile?await v.read(taskFile):'');
   if(saved?.schemaVersion!==3)await this.saveData(this.data);
+  this.registerInterval(window.setInterval(()=>{for(const leaf of this.app.workspace.getLeavesOfType(VIEW))leaf.view.tickFocus?.()},1000));
   this.registerView(VIEW,leaf=>new WorkbenchView(leaf,this));this.addRibbonIcon('panels-top-left','打开我的工作台',()=>this.open());this.addCommand({id:'open',name:'打开我的工作台',callback:()=>this.open()});this.registerObsidianProtocolHandler('yu-workbench',()=>this.open());
-  for(const name of ['modify','create','delete'])this.registerEvent(v.on(name,f=>{if(f.path===TASK_PATH)this.refreshViews();}));this.app.workspace.onLayoutReady(()=>{if(!this.stopped)this.open().catch(e=>new Notice(e.message));});this.lastToday=localDate();this.registerInterval(window.setInterval(()=>{const today=localDate();if(today!==this.lastToday){for(const l of this.app.workspace.getLeavesOfType(VIEW))if(l.view.date===this.lastToday)l.view.date=today;this.lastToday=today;this.refreshViews();}else for(const leaf of this.app.workspace.getLeavesOfType(VIEW))leaf.view.updateSyncStatus?.();},60000));
+  for(const name of ['modify','create','delete'])this.registerEvent(v.on(name,f=>{if(f.path===TASK_PATH)this.refreshViews();else if(f.path===KO_PATH){for(const leaf of this.app.workspace.getLeavesOfType(VIEW))leaf.view.reloadKorean?.();}}));this.app.workspace.onLayoutReady(()=>{if(!this.stopped)this.open().catch(e=>new Notice(e.message));});this.lastToday=localDate();this.registerInterval(window.setInterval(()=>{const today=localDate();if(today!==this.lastToday){for(const l of this.app.workspace.getLeavesOfType(VIEW))if(l.view.date===this.lastToday)l.view.date=today;this.lastToday=today;this.refreshViews();}else for(const leaf of this.app.workspace.getLeavesOfType(VIEW))leaf.view.updateSyncStatus?.();},60000));
  }
  onunload(){this.stopped=true;}
  async syncStatus(){
@@ -285,6 +601,12 @@ class YuWorkbench extends Plugin{
  async ensureFile(){const v=this.app.vault;let f=v.getAbstractFileByPath(TASK_PATH);if(f)return f;let p='';for(const part of BASE.slice(0,-1).split('/')){p=p?p+'/'+part:part;if(!v.getAbstractFileByPath(p))await v.createFolder(p);}return v.create(TASK_PATH,'---\ntype: "项目"\ntags:\n  - stage/整理\n  - type/项目\n  - field/数字人文\n---\n# 待办收件箱\n\n## 工作台任务\n');}
  async readTasks(){const f=this.app.vault.getAbstractFileByPath(TASK_PATH);return f?resolveTasks(await this.app.vault.read(f),this.data||{directions:[],items:[]}):[];}
  async addTask(p){const project=this.projectForCategory(p.project);const line=makeTask(p.title,project,p.date,newId('task'),this.data?.directions||[],p.itemId||'',this.data?.items||[],p);this.writes=(this.writes||Promise.resolve()).catch(()=>{}).then(async()=>{const f=await this.ensureFile();await this.app.vault.process(f,text=>text.replace(/\s*$/,'')+(text.includes('## 工作台任务')?'\n':'\n\n## 工作台任务\n')+line+'\n');this.refreshViews();this.requestReminderSync();});return this.writes;}
+ async deleteTask(task){
+  const f=this.app.vault.getAbstractFileByPath(TASK_PATH);
+  if(!f)throw Error('找不到待办收件箱');
+  await this.app.vault.process(f,text=>removeTask(text,task));
+  this.refreshViews();this.requestReminderSync();
+ }
  async updateTask(task,patch){const f=this.app.vault.getAbstractFileByPath(TASK_PATH);if(!f)throw Error('找不到任务源文件');await this.app.vault.process(f,text=>changeTask(text,task,patch,this.data?.directions||[],this.data?.items||[]));this.refreshViews();this.requestReminderSync();}
  projectForCategory(name){return directionId(this.data,name);}
  writeData(mutator){this.preferenceWrites=(this.preferenceWrites||Promise.resolve()).catch(()=>{}).then(async()=>{const next=JSON.parse(JSON.stringify(this.data));const result=mutator(next);await this.saveData(next);this.data=next;this.refreshViews();return result;});return this.preferenceWrites;}
@@ -299,4 +621,4 @@ class YuWorkbench extends Plugin{
  refreshViews(){for(const l of this.app.workspace.getLeavesOfType(VIEW))l.view.refresh();}
  async open(){if(this.opening)return this.opening;this.opening=(async()=>{let leaf=this.app.workspace.getLeavesOfType(VIEW)[0];if(!leaf){leaf=this.app.workspace.getLeaf('tab');await leaf.setViewState({type:VIEW,active:true});}await this.app.workspace.revealLeaf(leaf);})();try{return await this.opening;}finally{this.opening=null;}}
 }
-module.exports=YuWorkbench;module.exports.core={parseTasks,makeTask,changeTask,localDate,shiftDate,dateOK,groupOf,importProgress,getGroups,getStudies,itemName,GROUPS,STUDIES,migrateData,resolveTasks,summaryFor,directionId,directionName,timeOK,syncMessage,validateSyncConfig,wakeRemindian,itemSchedule,deadlineLabel,plannedEntries};
+module.exports=YuWorkbench;module.exports.core={focusDashboard,focusState,focusKey,focusSummary,addFocus,startFocus,stopFocus,updateSnapshot,period,koToggle,focusTime,removeTask,parseTasks,makeTask,changeTask,localDate,shiftDate,dateOK,groupOf,importProgress,getGroups,getStudies,itemName,GROUPS,STUDIES,migrateData,resolveTasks,summaryFor,directionId,directionName,timeOK,syncMessage,validateSyncConfig,wakeRemindian,itemSchedule,deadlineLabel,plannedEntries};

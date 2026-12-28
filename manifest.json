@@ -1,9 +1,9 @@
 {
   "id": "yu-workbench",
   "name": "Yu 个人工作台",
-  "version": "1.5.0",
+  "version": "2.0.0",
   "minAppVersion": "1.5.0",
-  "description": "项目开始与目标日期、下一步时间和近期计划；提醒事项式任务管理及白天黑夜配色。",
+  "description": "待办、专注计时、执行日志、项目统计与韩语打卡。TiTi 待办快照与手动补记。",
   "author": "Yu",
   "isDesktopOnly": false
 }
