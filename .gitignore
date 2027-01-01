@@ -21,3 +21,5 @@ sync_log*.json
 targets.json
 清理备份/
 ReminderCleanup/
+
+/TiTiClock

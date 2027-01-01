@@ -1,9 +1,9 @@
 {
   "id": "yu-workbench",
   "name": "Yu 个人工作台",
-  "version": "2.0.0",
+  "version": "3.3.0",
   "minAppVersion": "1.5.0",
-  "description": "待办、专注计时、执行日志、项目统计与韩语打卡。TiTi 待办快照与手动补记。",
+  "description": "C 版｜日程、项目与科研、学习、阅读、专注和知识积累。",
   "author": "Yu",
   "isDesktopOnly": false
 }
